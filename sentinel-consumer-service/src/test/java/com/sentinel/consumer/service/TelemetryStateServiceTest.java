@@ -313,7 +313,7 @@ class TelemetryStateServiceTest {
 
     assertThat(updatedEvent.eventType()).isEqualTo("ALERT_UPDATED");
     assertThat(updatedEvent.alert().alertId()).isEqualTo("legacy-alert-1");
-    verify(hashOps)
+    verify(hashOps, org.mockito.Mockito.times(2))
         .put(eq(TelemetryStateService.REDIS_ALERTS_HASH_KEY), eq("legacy-alert-1"), anyString());
   }
 
@@ -341,7 +341,8 @@ class TelemetryStateServiceTest {
             .build();
     when(hashOps.entries(TelemetryStateService.REDIS_ALERTS_HASH_KEY))
         .thenThrow(new RedisConnectionFailureException("Redis down"))
-        .thenReturn(Map.of("persisted-alert-1", objectMapper.writeValueAsString(existingOpenAlert)));
+        .thenReturn(
+            Map.of("persisted-alert-1", objectMapper.writeValueAsString(existingOpenAlert)));
 
     TelemetryStateService redisBackedService =
         new TelemetryStateService(properties, redisTemplate, objectMapper);
