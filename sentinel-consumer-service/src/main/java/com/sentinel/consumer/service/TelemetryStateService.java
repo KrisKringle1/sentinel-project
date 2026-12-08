@@ -75,8 +75,14 @@ public class TelemetryStateService {
     long timestamp = metric.getTimestamp() > 0 ? metric.getTimestamp() : System.currentTimeMillis();
 
     int windowSize = Math.max(1, properties.getWindowSize());
-    ServiceAggregate aggregate =
-        serviceAggregates.computeIfAbsent(serviceId, id -> loadAggregateState(id, windowSize));
+    ServiceAggregate aggregate = serviceAggregates.get(serviceId);
+    if (aggregate == null) {
+      ServiceAggregate loaded = loadAggregateState(serviceId, windowSize);
+      aggregate = serviceAggregates.putIfAbsent(serviceId, loaded);
+      if (aggregate == null) {
+        aggregate = loaded;
+      }
+    }
 
     Double threshold =
         properties.getThresholds() != null ? properties.getThresholds().get(metricName) : null;
