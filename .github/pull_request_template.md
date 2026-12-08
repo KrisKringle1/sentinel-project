@@ -11,6 +11,10 @@ Closes #
 - <!-- Key change 1 -->
 - <!-- Key change 2 -->
 
+## Visual Changes (if applicable)
+
+<!-- Please provide screenshots or GIFs for any UI/UX changes. -->
+
 ## How to Test
 
 - [ ] `./mvnw clean verify -B`
