@@ -3,6 +3,7 @@
 import React, { useMemo, useState } from "react";
 import {
   Badge,
+  Button,
   Card,
   Code,
   Group,
@@ -18,6 +19,7 @@ import {
   AlertOctagon,
   AlertTriangle,
   Bell,
+  Check,
   Inbox,
   ShieldCheck,
 } from "lucide-react";
@@ -26,22 +28,57 @@ import {
   DlqMetricRecord,
   METRIC_CATALOG,
 } from "@/types/telemetry";
+import { isActiveAlert } from "@/lib/alerts";
 
 interface AnomalyAlertFeedProps {
   alerts: AnomalyAlert[];
   dlqRecords: DlqMetricRecord[];
+  onAcknowledge: (alertId: string) => void;
+  acknowledgingAlertId?: string | null;
 }
 
 export function AnomalyAlertFeed({
   alerts,
   dlqRecords,
+  onAcknowledge,
+  acknowledgingAlertId = null,
 }: AnomalyAlertFeedProps) {
   const [severityFilter, setSeverityFilter] = useState<string>("ALL");
+  const [statusFilter, setStatusFilter] = useState<string>("ACTIVE");
+
+  const activeAlertCount = useMemo(
+    () => alerts.filter(isActiveAlert).length,
+    [alerts]
+  );
 
   const filteredAlerts = useMemo(() => {
-    if (severityFilter === "ALL") return alerts;
-    return alerts.filter((a) => a.severity === severityFilter);
-  }, [alerts, severityFilter]);
+    return alerts.filter((alert) => {
+      if (statusFilter === "ACTIVE" && !isActiveAlert(alert)) {
+        return false;
+      }
+      if (statusFilter === "RESOLVED" && alert.status !== "RESOLVED") {
+        return false;
+      }
+      if (severityFilter !== "ALL" && alert.severity !== severityFilter) {
+        return false;
+      }
+      return true;
+    });
+  }, [alerts, statusFilter, severityFilter]);
+
+  const emptyStateTitle =
+    statusFilter === "ACTIVE"
+      ? "No active anomaly alerts"
+      : statusFilter === "RESOLVED"
+      ? "No resolved alerts yet"
+      : "No anomaly threshold breaches recorded";
+
+  const emptyStateSubtitle =
+    statusFilter === "ACTIVE"
+      ? "All services are currently within healthy thresholds, or active alerts have been resolved."
+      : statusFilter === "RESOLVED"
+      ? "Alerts resolve automatically after consecutive healthy readings."
+      : "Trigger a 1-Click Chaos Injector to test real-time alerting.";
 
   return (
     <Card withBorder padding="lg" radius="md" bg="dark.7">
@@ -53,7 +90,7 @@ export function AnomalyAlertFeed({
               color="red"
               leftSection={<Bell size={14} />}
             >
-              Anomaly Alerts ({alerts.length})
+              Anomaly Alerts ({activeAlertCount})
             </Tabs.Tab>
             <Tabs.Tab
               value="dlq"
@@ -64,16 +101,28 @@ export function AnomalyAlertFeed({
             </Tabs.Tab>
           </Tabs.List>
 
-          <SegmentedControl
-            size="xs"
-            value={severityFilter}
-            onChange={setSeverityFilter}
-            data={[
-              { label: "ALL", value: "ALL" },
-              { label: "CRITICAL", value: "CRITICAL" },
-              { label: "WARNING", value: "WARNING" },
-            ]}
-          />
+          <Group gap="xs" wrap="wrap">
+            <SegmentedControl
+              size="xs"
+              value={statusFilter}
+              onChange={setStatusFilter}
+              data={[
+                { label: "Active", value: "ACTIVE" },
+                { label: "Resolved", value: "RESOLVED" },
+                { label: "All", value: "ALL" },
+              ]}
+            />
+            <SegmentedControl
+              size="xs"
+              value={severityFilter}
+              onChange={setSeverityFilter}
+              data={[
+                { label: "ALL", value: "ALL" },
+                { label: "CRITICAL", value: "CRITICAL" },
+                { label: "WARNING", value: "WARNING" },
+              ]}
+            />
+          </Group>
         </Group>
 
         <Tabs.Panel value="alerts">
@@ -84,18 +133,34 @@ export function AnomalyAlertFeed({
                   <ShieldCheck size={22} />
                 </ThemeIcon>
                 <Text size="sm" fw={600}>
-                  No anomaly threshold breaches recorded
+                  {emptyStateTitle}
                 </Text>
                 <Text size="xs" c="dimmed" ff="monospace" ta="center">
-                  Trigger a 1-Click Chaos Injector to test real-time alerting.
+                  {emptyStateSubtitle}
                 </Text>
               </Stack>
             ) : (
               <Stack gap="xs">
                 {filteredAlerts.map((alert) => {
                   const isCrit = alert.severity === "CRITICAL";
+                  const isResolved = alert.status === "RESOLVED";
+                  const isAcknowledged = alert.status === "ACKNOWLEDGED";
+                  const isOpen = !isResolved && !isAcknowledged;
                   const unit =
                     METRIC_CATALOG[alert.metricName]?.shortUnit || "";
+                  const statusColor = isResolved
+                    ? "teal"
+                    : isAcknowledged
+                    ? "blue"
+                    : isCrit
+                    ? "red"
+                    : "yellow";
+                  const peakValue =
+                    typeof alert.peakValue === "number"
+                      ? alert.peakValue
+                      : alert.value;
+                  const lastSeen = alert.lastSeenTimestamp || alert.timestamp;
+
                   return (
                     <Paper
                       key={
@@ -107,19 +172,22 @@ export function AnomalyAlertFeed({
                       radius="md"
                       bg="dark.8"
                       style={{
-                        borderColor: isCrit
+                        opacity: isResolved ? 0.6 : 1,
+                        borderColor: isResolved
+                          ? "rgba(32, 201, 151, 0.25)"
+                          : isCrit
                           ? "rgba(250, 82, 82, 0.4)"
                           : "rgba(250, 176, 5, 0.35)",
                       }}
                     >
                       <Stack gap={6}>
-                        <Group justify="space-between" wrap="nowrap">
-                          <Group gap="xs">
+                        <Group justify="space-between" wrap="wrap" gap="xs">
+                          <Group gap="xs" wrap="wrap">
                             <ThemeIcon
                               size="sm"
                               radius="sm"
                               variant="light"
-                              color={isCrit ? "red" : "yellow"}
+                              color={isResolved ? "teal" : isCrit ? "red" : "yellow"}
                             >
                               {isCrit ? (
                                 <AlertOctagon size={13} />
@@ -138,17 +206,45 @@ export function AnomalyAlertFeed({
                             >
                               {alert.severity}
                             </Badge>
+                            <Badge
+                              size="xs"
+                              variant="light"
+                              color={statusColor}
+                              ff="monospace"
+                            >
+                              {alert.status || "OPEN"}
+                            </Badge>
+                            {alert.occurrences > 1 && (
+                              <Badge
+                                size="xs"
+                                variant="outline"
+                                color="gray"
+                                ff="monospace"
+                              >
+                                &times;{alert.occurrences}
+                              </Badge>
+                            )}
                           </Group>
-                          <Text size="xs" c="dimmed" ff="monospace">
-                            {new Date(alert.timestamp).toLocaleTimeString()}
-                          </Text>
+
+                          {isOpen && (
+                            <Button
+                              size="compact-xs"
+                              variant="light"
+                              color="blue"
+                              leftSection={<Check size={12} />}
+                              loading={acknowledgingAlertId === alert.alertId}
+                              onClick={() => onAcknowledge(alert.alertId)}
+                            >
+                              Acknowledge
+                            </Button>
+                          )}
                         </Group>
 
                         <Text size="xs" ff="monospace">
                           {alert.message}
                         </Text>
 
-                        <Group gap="md">
+                        <Group gap="md" wrap="wrap">
                           <Text size="xs" c="dimmed" ff="monospace">
                             Metric:{" "}
                             <Text span fw={700} c="gray.2">
@@ -167,11 +263,27 @@ export function AnomalyAlertFeed({
                             </Text>
                           </Text>
                           <Text size="xs" c="dimmed" ff="monospace">
+                            Peak:{" "}
+                            <Text span fw={700} c="gray.2">
+                              {peakValue.toFixed(2)}
+                              {unit}
+                            </Text>
+                          </Text>
+                          <Text size="xs" c="dimmed" ff="monospace">
                             Threshold:{" "}
                             <Text span fw={700} c="gray.3">
                               {alert.threshold.toFixed(2)}
                               {unit}
                             </Text>
+                          </Text>
+                        </Group>
+
+                        <Group gap="md" wrap="wrap">
+                          <Text size="xs" c="dimmed" ff="monospace">
+                            First: {new Date(alert.timestamp).toLocaleTimeString()}
+                          </Text>
+                          <Text size="xs" c="dimmed" ff="monospace">
+                            Last: {new Date(lastSeen).toLocaleTimeString()}
                           </Text>
                         </Group>
                       </Stack>

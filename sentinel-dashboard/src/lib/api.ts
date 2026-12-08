@@ -23,6 +23,12 @@ export function buildAlertsUrl(serviceId?: string, limit = 50): string {
   return `${CONSUMER_BASE_URL}/api/v1/telemetry/alerts?${params.toString()}`;
 }
 
+export function buildAcknowledgeAlertUrl(alertId: string): string {
+  return `${CONSUMER_BASE_URL}/api/v1/telemetry/alerts/${encodeURIComponent(
+    alertId
+  )}/acknowledge`;
+}
+
 export async function fetchServices(): Promise<ServiceTelemetrySummary[]> {
   const response = await fetch(`${CONSUMER_BASE_URL}/api/v1/telemetry/services`, {
     cache: "no-store",
@@ -52,6 +58,16 @@ export async function fetchDlqRecords(): Promise<DlqMetricRecord[]> {
   });
   if (!response.ok) {
     throw new Error(`Failed to fetch DLQ records: HTTP ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function acknowledgeAlert(alertId: string): Promise<AnomalyAlert> {
+  const response = await fetch(buildAcknowledgeAlertUrl(alertId), {
+    method: "POST",
+  });
+  if (!response.ok) {
+    throw new Error(`Failed to acknowledge alert: HTTP ${response.status}`);
   }
   return response.json();
 }

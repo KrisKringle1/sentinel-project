@@ -29,6 +29,7 @@ import {
   ServiceTelemetrySummary,
   StreamConnectionState,
 } from "@/types/telemetry";
+import { isActiveAlert } from "@/lib/alerts";
 
 interface HeaderBarProps {
   services: ServiceTelemetrySummary[];
@@ -55,7 +56,9 @@ export function HeaderBar({
   const healthyCount = services.filter((s) => s.status === "HEALTHY").length;
   const warningCount = services.filter((s) => s.status === "WARNING").length;
   const criticalCount = services.filter((s) => s.status === "CRITICAL").length;
-  const criticalAlerts = alerts.filter((a) => a.severity === "CRITICAL").length;
+  const criticalAlerts = alerts.filter(
+    (a) => isActiveAlert(a) && a.severity === "CRITICAL"
+  ).length;
 
   const statusColor =
     connectionState === "CONNECTED"
