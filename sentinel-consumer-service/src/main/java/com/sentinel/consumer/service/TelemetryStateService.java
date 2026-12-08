@@ -441,6 +441,7 @@ public class TelemetryStateService {
   private static String formatAlertMessage(
       String serviceId, String metricName, double value, double threshold) {
     return String.format(
+        Locale.ROOT,
         "Service '%s' reported %s=%.2f (threshold: %.2f)", serviceId, metricName, value, threshold);
   }
 
