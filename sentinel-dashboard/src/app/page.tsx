@@ -22,6 +22,8 @@ export default function SentinelDashboardPage() {
     isFetching,
     error,
     refreshSnapshot,
+    acknowledgeAlert,
+    acknowledgingAlertId,
   } = useTelemetryStream();
 
   return (
@@ -78,7 +80,12 @@ export default function SentinelDashboardPage() {
               <ServiceHealthGrid services={services} />
             </Grid.Col>
             <Grid.Col span={{ base: 12, lg: 5 }}>
-              <AnomalyAlertFeed alerts={alerts} dlqRecords={dlqRecords} />
+              <AnomalyAlertFeed
+                alerts={alerts}
+                dlqRecords={dlqRecords}
+                onAcknowledge={acknowledgeAlert}
+                acknowledgingAlertId={acknowledgingAlertId}
+              />
             </Grid.Col>
           </Grid>
         </Stack>

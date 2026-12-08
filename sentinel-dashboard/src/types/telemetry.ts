@@ -2,6 +2,8 @@ export type ServiceStatus = "HEALTHY" | "WARNING" | "CRITICAL";
 
 export type AlertSeverity = "WARNING" | "CRITICAL";
 
+export type AlertStatus = "OPEN" | "ACKNOWLEDGED" | "RESOLVED";
+
 export type MetricName =
   | "cpu_usage"
   | "memory_usage"
@@ -42,10 +44,16 @@ export interface AnomalyAlert {
   serviceId: string;
   metricName: string;
   value: number;
+  peakValue: number;
   threshold: number;
   severity: AlertSeverity;
   message: string;
   timestamp: number;
+  lastSeenTimestamp: number;
+  occurrences: number;
+  status: AlertStatus;
+  acknowledgedAt?: number | null;
+  resolvedAt?: number | null;
 }
 
 /**
@@ -63,12 +71,12 @@ export interface DlqMetricRecord {
  * Mirrors com.sentinel.consumer.dto.TelemetryStreamEvent
  */
 export interface TelemetryStreamEvent {
-  eventType: "METRIC" | "ALERT";
+  eventType: "METRIC" | "ALERT" | "ALERT_UPDATED" | "ALERT_RESOLVED";
   serviceId: string;
   metricName: string;
-  value: number;
+  value?: number | null;
   timestamp: number;
-  serviceSummary: ServiceTelemetrySummary;
+  serviceSummary?: ServiceTelemetrySummary | null;
   alert?: AnomalyAlert | null;
 }
 

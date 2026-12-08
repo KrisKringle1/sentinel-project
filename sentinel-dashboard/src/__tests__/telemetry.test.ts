@@ -7,6 +7,7 @@ import {
 import {
   CONSUMER_BASE_URL,
   INGESTION_BASE_URL,
+  buildAcknowledgeAlertUrl,
   buildAlertsUrl,
   getTelemetryStreamUrl,
 } from "../lib/api";
@@ -70,5 +71,9 @@ test("API URL helpers resolve default ingestion, consumer, alerts, and SSE endpo
   assert.equal(
     buildAlertsUrl("auth-service", 25),
     `${expectedConsumerBase}/api/v1/telemetry/alerts?limit=25&serviceId=auth-service`
+  );
+  assert.equal(
+    buildAcknowledgeAlertUrl("alert/1 2"),
+    `${expectedConsumerBase}/api/v1/telemetry/alerts/alert%2F1%202/acknowledge`
   );
 });

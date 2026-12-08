@@ -1,15 +1,21 @@
 package com.sentinel.consumer.controller;
 
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.sentinel.consumer.dto.AlertStatus;
 import com.sentinel.consumer.dto.AnomalyAlert;
 import com.sentinel.consumer.dto.DlqMetricRecord;
 import com.sentinel.consumer.dto.MetricSummary;
 import com.sentinel.consumer.dto.ServiceTelemetrySummary;
+import com.sentinel.consumer.exception.AlertAlreadyResolvedException;
 import com.sentinel.consumer.service.SseEmitterService;
 import com.sentinel.consumer.service.TelemetryStateService;
 import java.util.List;
@@ -89,27 +95,108 @@ class TelemetryControllerTest {
   }
 
   @Test
-  void shouldReturnAlertsFilteredByServiceAndLimit() throws Exception {
+  void shouldReturnAlertsFilteredByServiceStatusAndLimit() throws Exception {
     AnomalyAlert alert =
         AnomalyAlert.builder()
             .alertId("alert-1")
             .serviceId("auth-service")
             .metricName("cpu_usage")
             .value(95.5)
+            .peakValue(95.5)
             .threshold(90.0)
             .severity("CRITICAL")
             .message("Service 'auth-service' reported cpu_usage=95.50 (threshold: 90.00)")
             .timestamp(1700000000000L)
+            .lastSeenTimestamp(1700000000000L)
+            .occurrences(2L)
+            .status(AlertStatus.OPEN)
             .build();
 
-    when(telemetryStateService.getAlerts("auth-service", 10)).thenReturn(List.of(alert));
+    when(telemetryStateService.getAlerts("auth-service", "active", 10)).thenReturn(List.of(alert));
 
     mockMvc
         .perform(
-            get("/api/v1/telemetry/alerts").param("serviceId", "auth-service").param("limit", "10"))
+            get("/api/v1/telemetry/alerts")
+                .param("serviceId", "auth-service")
+                .param("status", "active")
+                .param("limit", "10"))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$[0].alertId").value("alert-1"))
-        .andExpect(jsonPath("$[0].severity").value("CRITICAL"));
+        .andExpect(jsonPath("$[0].severity").value("CRITICAL"))
+        .andExpect(jsonPath("$[0].status").value("OPEN"))
+        .andExpect(jsonPath("$[0].occurrences").value(2));
+  }
+
+  @Test
+  void shouldReturnBadRequestForInvalidAlertStatusFilter() throws Exception {
+    when(telemetryStateService.getAlerts(null, "bogus", 50))
+        .thenThrow(new IllegalArgumentException("Invalid alert status filter: bogus"));
+
+    mockMvc
+        .perform(get("/api/v1/telemetry/alerts").param("status", "bogus"))
+        .andExpect(status().isBadRequest());
+  }
+
+  @Test
+  void shouldAcknowledgeAlertAndBroadcastSseEvent() throws Exception {
+    AnomalyAlert acknowledged =
+        AnomalyAlert.builder()
+            .alertId("alert-1")
+            .serviceId("auth-service")
+            .metricName("cpu_usage")
+            .value(95.5)
+            .peakValue(95.5)
+            .threshold(90.0)
+            .severity("CRITICAL")
+            .message("Service 'auth-service' reported cpu_usage=95.50 (threshold: 90.00)")
+            .timestamp(1700000000000L)
+            .lastSeenTimestamp(1700000001000L)
+            .occurrences(2L)
+            .status(AlertStatus.ACKNOWLEDGED)
+            .acknowledgedAt(1700000002000L)
+            .build();
+
+    when(telemetryStateService.acknowledgeAlert("alert-1")).thenReturn(Optional.of(acknowledged));
+    when(telemetryStateService.getService("auth-service")).thenReturn(Optional.empty());
+
+    mockMvc
+        .perform(post("/api/v1/telemetry/alerts/alert-1/acknowledge"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.alertId").value("alert-1"))
+        .andExpect(jsonPath("$.status").value("ACKNOWLEDGED"))
+        .andExpect(jsonPath("$.acknowledgedAt").value(1700000002000L));
+
+    verify(sseEmitterService)
+        .broadcast(
+            argThat(
+                event ->
+                    "ALERT_UPDATED".equals(event.eventType())
+                        && "auth-service".equals(event.serviceId())
+                        && event.alert() != null
+                        && AlertStatus.ACKNOWLEDGED == event.alert().status()));
+  }
+
+  @Test
+  void shouldReturnNotFoundWhenAcknowledgingUnknownAlert() throws Exception {
+    when(telemetryStateService.acknowledgeAlert("missing")).thenReturn(Optional.empty());
+
+    mockMvc
+        .perform(post("/api/v1/telemetry/alerts/missing/acknowledge"))
+        .andExpect(status().isNotFound());
+
+    verifyNoInteractions(sseEmitterService);
+  }
+
+  @Test
+  void shouldReturnConflictWhenAcknowledgingResolvedAlert() throws Exception {
+    when(telemetryStateService.acknowledgeAlert("resolved-1"))
+        .thenThrow(new AlertAlreadyResolvedException("resolved-1"));
+
+    mockMvc
+        .perform(post("/api/v1/telemetry/alerts/resolved-1/acknowledge"))
+        .andExpect(status().isConflict());
+
+    verifyNoInteractions(sseEmitterService);
   }
 
   @Test

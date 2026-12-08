@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AnomalyAlert,
   DlqMetricRecord,
@@ -12,11 +12,13 @@ import {
   TimeSeriesPoint,
 } from "@/types/telemetry";
 import {
+  acknowledgeAlert as acknowledgeAlertApi,
   fetchAlerts,
   fetchDlqRecords,
   fetchServices,
   getTelemetryStreamUrl,
 } from "@/lib/api";
+import { upsertAlert } from "@/lib/alerts";
 
 const MAX_TIMESERIES_POINTS = 160;
 const MAX_ALERTS_IN_FEED = 100;
@@ -41,6 +43,8 @@ export interface UseTelemetryStreamResult {
   isFetching: boolean;
   error: string | null;
   refreshSnapshot: () => Promise<void>;
+  acknowledgeAlert: (alertId: string) => void;
+  acknowledgingAlertId: string | null;
 }
 
 export function useTelemetryStream(): UseTelemetryStreamResult {
@@ -110,6 +114,24 @@ export function useTelemetryStream(): UseTelemetryStreamResult {
     });
   }, [queryClient]);
 
+  const acknowledgeMutation = useMutation({
+    mutationFn: acknowledgeAlertApi,
+    onSuccess: (updatedAlert) => {
+      queryClient.setQueryData<AnomalyAlert[]>(
+        TELEMETRY_QUERY_KEYS.alerts,
+        (oldAlerts = []) =>
+          upsertAlert(oldAlerts, updatedAlert, MAX_ALERTS_IN_FEED)
+      );
+    },
+  });
+
+  const acknowledgeAlert = useCallback(
+    (alertId: string) => {
+      acknowledgeMutation.mutate(alertId);
+    },
+    [acknowledgeMutation]
+  );
+
   // Throughput ticker (updates events/sec every second)
   useEffect(() => {
     const interval = setInterval(() => {
@@ -154,11 +176,10 @@ export function useTelemetryStream(): UseTelemetryStreamResult {
         try {
           const event: TelemetryStreamEvent = JSON.parse(rawEvent.data);
           const now = Date.now();
-          recentEventTimesRef.current.push(now);
-          setLastEventTimestamp(event.timestamp || now);
 
           // Update ["telemetry", "services"] cache in-place via setQueryData
           if (event.serviceSummary) {
+            const incomingSummary = event.serviceSummary;
             queryClient.setQueryData<ServiceTelemetrySummary[]>(
               TELEMETRY_QUERY_KEYS.services,
               (oldServices = []) => {
@@ -167,11 +188,9 @@ export function useTelemetryStream(): UseTelemetryStreamResult {
                 );
                 const updated = exists
                   ? oldServices.map((s) =>
-                      s.serviceId === event.serviceId
-                        ? event.serviceSummary
-                        : s
+                      s.serviceId === event.serviceId ? incomingSummary : s
                     )
-                  : [...oldServices, event.serviceSummary];
+                  : [...oldServices, incomingSummary];
                 return [...updated].sort((a, b) =>
                   a.serviceId.localeCompare(b.serviceId)
                 );
@@ -179,12 +198,30 @@ export function useTelemetryStream(): UseTelemetryStreamResult {
             );
           }
 
+          // Upsert alert updates (ALERT, ALERT_UPDATED, ALERT_RESOLVED) into ["telemetry", "alerts"] cache
+          if (event.alert) {
+            const incomingAlert = event.alert;
+            queryClient.setQueryData<AnomalyAlert[]>(
+              TELEMETRY_QUERY_KEYS.alerts,
+              (oldAlerts = []) =>
+                upsertAlert(oldAlerts, incomingAlert, MAX_ALERTS_IN_FEED)
+            );
+          }
+
+          // Acknowledge broadcasts carry alert state without a metric reading
+          if (event.value == null) {
+            return;
+          }
+
+          recentEventTimesRef.current.push(now);
+          setLastEventTimestamp(event.timestamp || now);
+
           const metricSummary =
             event.serviceSummary?.metrics?.[event.metricName];
           const threshold = METRIC_CATALOG[event.metricName]?.threshold;
           const isAnomaly =
             event.eventType === "ALERT" ||
-            Boolean(event.alert) ||
+            event.eventType === "ALERT_UPDATED" ||
             (threshold !== undefined && event.value > threshold);
 
           const point: TimeSeriesPoint = {
@@ -205,23 +242,6 @@ export function useTelemetryStream(): UseTelemetryStreamResult {
               ? next.slice(next.length - MAX_TIMESERIES_POINTS)
               : next;
           });
-
-          // If the telemetry frame carries an anomaly alert, prepend it to ["telemetry", "alerts"] cache
-          if (event.alert) {
-            const incomingAlert = event.alert;
-            queryClient.setQueryData<AnomalyAlert[]>(
-              TELEMETRY_QUERY_KEYS.alerts,
-              (oldAlerts = []) => {
-                if (oldAlerts.some((a) => a.alertId === incomingAlert.alertId)) {
-                  return oldAlerts;
-                }
-                return [incomingAlert, ...oldAlerts].slice(
-                  0,
-                  MAX_ALERTS_IN_FEED
-                );
-              }
-            );
-          }
         } catch {
           // Ignore malformed event frames
         }
@@ -275,5 +295,9 @@ export function useTelemetryStream(): UseTelemetryStreamResult {
       dlqQuery.isFetching,
     error: errorMessage,
     refreshSnapshot,
+    acknowledgeAlert,
+    acknowledgingAlertId: acknowledgeMutation.isPending
+      ? acknowledgeMutation.variables ?? null
+      : null,
   };
 }

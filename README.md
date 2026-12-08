@@ -35,8 +35,21 @@ It's built with **Spring Boot 3**, **Apache Kafka** (KRaft mode), **Apache Avro*
 | `latency_ms`   | 500 ms            | value > 500            | value ≥ 575 (15 % over threshold)       |
 | `error_rate`   | 5 %               | value > 5              | value ≥ 5.75 (15 % over threshold)      |
 
-You can change the thresholds and window size under `sentinel.consumer` in
+You can change the thresholds, window size, and `resolve-after-healthy-readings` count under `sentinel.consumer` in
 `sentinel-consumer-service/src/main/resources/application.yml`.
+
+### Alert Lifecycle
+
+Alerts are tracked as deduplicated incidents per `(serviceId, metricName)` rather than one-off breach events:
+
+- **Deduplication:** At most one active alert (`OPEN` or `ACKNOWLEDGED`) exists per service and metric. Repeat breaches
+  increment `occurrences`, update the latest `value`, track `peakValue`, and refresh `lastSeenTimestamp`.
+- **Escalation & reopen:** An active `WARNING` alert escalates to `CRITICAL` if a later reading crosses the critical
+  threshold, and never downgrades while active. Escalating an `ACKNOWLEDGED` alert reopens it to `OPEN`.
+- **Auto-resolve:** An active alert transitions to `RESOLVED` after `resolve-after-healthy-readings` consecutive healthy
+  readings (default `3`). A new breach resets the healthy streak, and a breach after resolution opens a new alert.
+- **Acknowledge & live stream:** Operators can acknowledge `OPEN` alerts via the dashboard or REST API. Lifecycle
+  updates are broadcast over SSE using `ALERT`, `ALERT_UPDATED`, and `ALERT_RESOLVED` event types (alongside `METRIC`).
 
 ### The Dashboard
 
@@ -44,7 +57,8 @@ The Sentinel Dashboard (`http://localhost:3000`) is the main way to watch the sy
 
 - **Fleet health grid**: one card per service, showing its status and rolling stats for each metric.
 - **Live telemetry chart**: metric values streaming in real time over SSE.
-- **Anomaly alert feed**: alerts as they fire, color-coded by severity.
+- **Anomaly alert feed**: deduplicated incident cards showing status (`OPEN`, `ACKNOWLEDGED`, `RESOLVED`), occurrence
+  counts, peak values, Active/Resolved/All filtering, and one-click Acknowledge.
 - **Traffic & anomaly simulator**: lets you try the platform without real services. It can:
   - Generate continuous traffic at 1, 2, or 5 metrics per second (about 12 % of readings spike above a threshold)
   - Inject a scenario with one click (CPU spike, latency surge, heap pressure, 5xx error burst)
@@ -228,13 +242,24 @@ curl -X POST http://localhost:8080/api/v1/metrics \
 curl http://localhost:8081/api/v1/telemetry/services
 ```
 
-#### 3. Query Recent Anomaly Alerts (`GET http://localhost:8081/api/v1/telemetry/alerts`)
+#### 3. Query Anomaly Alerts (`GET http://localhost:8081/api/v1/telemetry/alerts`)
+
+Supports optional `serviceId`, `status` (`active`, `OPEN`, `ACKNOWLEDGED`, `RESOLVED`, `all`), and `limit` parameters:
 
 ```bash
-curl "http://localhost:8081/api/v1/telemetry/alerts?serviceId=auth-service&limit=20"
+curl "http://localhost:8081/api/v1/telemetry/alerts?serviceId=auth-service&status=active&limit=20"
 ```
 
-#### 4. Subscribe to Real-Time Telemetry SSE Stream (`GET http://localhost:8081/api/v1/telemetry/stream`)
+#### 4. Acknowledge an Active Alert (`POST http://localhost:8081/api/v1/telemetry/alerts/{alertId}/acknowledge`)
+
+Marks an `OPEN` alert as `ACKNOWLEDGED` (idempotent if already acknowledged; returns `404` if unknown or `409` if
+already `RESOLVED`) and broadcasts an `ALERT_UPDATED` SSE event:
+
+```bash
+curl -X POST http://localhost:8081/api/v1/telemetry/alerts/<alert-id>/acknowledge
+```
+
+#### 5. Subscribe to Real-Time Telemetry SSE Stream (`GET http://localhost:8081/api/v1/telemetry/stream`)
 
 ```bash
 curl -N http://localhost:8081/api/v1/telemetry/stream
