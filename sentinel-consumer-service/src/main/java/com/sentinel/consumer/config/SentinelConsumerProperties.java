@@ -16,6 +16,7 @@ public class SentinelConsumerProperties {
   private Topic topic = new Topic();
   private int windowSize = 50;
   private int maxAlerts = 100;
+  private int resolveAfterHealthyReadings = 3;
   private Map<String, Double> thresholds = defaultThresholds();
 
   private static Map<String, Double> defaultThresholds() {

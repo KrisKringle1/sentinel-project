@@ -34,6 +34,7 @@ sentinel:
       metrics-dlq: service-metrics-dlq
     window-size: 50
     max-alerts: 100
+    resolve-after-healthy-readings: 3
     thresholds:
       cpu_usage: 90.0
       memory_usage: 85.0
