@@ -231,117 +231,144 @@ public class TelemetryStateService {
 
       if (maybeBreach.isPresent()) {
         Breach breach = maybeBreach.get();
-        if (activeAlert == null) {
-          AnomalyAlert created =
-              AnomalyAlert.builder()
-                  .alertId(UUID.randomUUID().toString())
-                  .serviceId(serviceId)
-                  .metricName(metricName)
-                  .value(breach.value())
-                  .peakValue(breach.value())
-                  .threshold(breach.threshold())
-                  .severity(breach.severity())
-                  .message(
-                      formatAlertMessage(serviceId, metricName, breach.value(), breach.threshold()))
-                  .timestamp(timestamp)
-                  .lastSeenTimestamp(timestamp)
-                  .occurrences(1L)
-                  .status(AlertStatus.OPEN)
-                  .acknowledgedAt(null)
-                  .resolvedAt(null)
-                  .build();
-          alertsById.put(created.alertId(), created);
-          activeAlertIdByKey.put(targetKey, created.alertId());
-          healthyStreaks.remove(created.alertId());
-          persistAlertToRedis(created);
-          trimAlerts();
-          return new AlertTransition("ALERT", created);
-        }
-
-        String nextSeverity = maxSeverity(activeAlert.severity(), breach.severity());
-        boolean escalatedFromAck =
-            activeAlert.status() == AlertStatus.ACKNOWLEDGED
-                && !"CRITICAL".equals(activeAlert.severity())
-                && "CRITICAL".equals(nextSeverity);
-        AlertStatus nextStatus = escalatedFromAck ? AlertStatus.OPEN : activeAlert.status();
-        Long nextAcknowledgedAt = escalatedFromAck ? null : activeAlert.acknowledgedAt();
-
-        AnomalyAlert updated =
-            activeAlert.toBuilder()
-                .value(breach.value())
-                .peakValue(Math.max(activeAlert.peakValue(), breach.value()))
-                .threshold(breach.threshold())
-                .severity(nextSeverity)
-                .message(
-                    formatAlertMessage(serviceId, metricName, breach.value(), breach.threshold()))
-                .lastSeenTimestamp(Math.max(activeAlert.lastSeenTimestamp(), timestamp))
-                .occurrences(activeAlert.occurrences() + 1L)
-                .status(nextStatus)
-                .acknowledgedAt(nextAcknowledgedAt)
-                .build();
-        alertsById.put(updated.alertId(), updated);
-        healthyStreaks.remove(updated.alertId());
-        persistAlertToRedis(updated);
-        trimAlerts();
-        return new AlertTransition("ALERT_UPDATED", updated);
+        return activeAlert == null
+            ? openAlert(serviceId, metricName, targetKey, breach, timestamp)
+            : updateActiveAlert(activeAlert, breach, timestamp);
       }
 
       if (activeAlert != null) {
-        int streak = healthyStreaks.getOrDefault(activeAlert.alertId(), 0) + 1;
-        int requiredHealthy = Math.max(1, properties.getResolveAfterHealthyReadings());
-        if (streak >= requiredHealthy) {
-          AnomalyAlert resolved =
-              activeAlert.toBuilder()
-                  .status(AlertStatus.RESOLVED)
-                  .resolvedAt(timestamp)
-                  .lastSeenTimestamp(Math.max(activeAlert.lastSeenTimestamp(), timestamp))
-                  .build();
-          alertsById.put(resolved.alertId(), resolved);
-          activeAlertIdByKey.remove(targetKey);
-          healthyStreaks.remove(resolved.alertId());
-          persistAlertToRedis(resolved);
-          trimAlerts();
-          return new AlertTransition("ALERT_RESOLVED", resolved);
-        }
-        healthyStreaks.put(activeAlert.alertId(), streak);
+        return recordHealthyReading(activeAlert, targetKey, timestamp);
       }
 
       return new AlertTransition("METRIC", null);
     }
   }
 
+  private AlertTransition openAlert(
+      String serviceId, String metricName, String targetKey, Breach breach, long timestamp) {
+    AnomalyAlert created =
+        AnomalyAlert.builder()
+            .alertId(UUID.randomUUID().toString())
+            .serviceId(serviceId)
+            .metricName(metricName)
+            .value(breach.value())
+            .peakValue(breach.value())
+            .threshold(breach.threshold())
+            .severity(breach.severity())
+            .message(formatAlertMessage(serviceId, metricName, breach.value(), breach.threshold()))
+            .timestamp(timestamp)
+            .lastSeenTimestamp(timestamp)
+            .occurrences(1L)
+            .status(AlertStatus.OPEN)
+            .acknowledgedAt(null)
+            .resolvedAt(null)
+            .build();
+    activeAlertIdByKey.put(targetKey, created.alertId());
+    healthyStreaks.remove(created.alertId());
+    saveAndTrimAlert(created);
+    return new AlertTransition("ALERT", created);
+  }
+
+  private AlertTransition updateActiveAlert(
+      AnomalyAlert activeAlert, Breach breach, long timestamp) {
+    String nextSeverity = maxSeverity(activeAlert.severity(), breach.severity());
+    boolean escalatedFromAck =
+        activeAlert.status() == AlertStatus.ACKNOWLEDGED
+            && !"CRITICAL".equals(activeAlert.severity())
+            && "CRITICAL".equals(nextSeverity);
+
+    AnomalyAlert updated =
+        activeAlert.toBuilder()
+            .value(breach.value())
+            .peakValue(Math.max(activeAlert.peakValue(), breach.value()))
+            .threshold(breach.threshold())
+            .severity(nextSeverity)
+            .message(
+                formatAlertMessage(
+                    activeAlert.serviceId(),
+                    activeAlert.metricName(),
+                    breach.value(),
+                    breach.threshold()))
+            .lastSeenTimestamp(Math.max(activeAlert.lastSeenTimestamp(), timestamp))
+            .occurrences(activeAlert.occurrences() + 1L)
+            .status(escalatedFromAck ? AlertStatus.OPEN : activeAlert.status())
+            .acknowledgedAt(escalatedFromAck ? null : activeAlert.acknowledgedAt())
+            .build();
+    healthyStreaks.remove(updated.alertId());
+    saveAndTrimAlert(updated);
+    return new AlertTransition("ALERT_UPDATED", updated);
+  }
+
+  private AlertTransition recordHealthyReading(
+      AnomalyAlert activeAlert, String targetKey, long timestamp) {
+    int streak = healthyStreaks.getOrDefault(activeAlert.alertId(), 0) + 1;
+    int requiredHealthy = Math.max(1, properties.getResolveAfterHealthyReadings());
+    if (streak < requiredHealthy) {
+      healthyStreaks.put(activeAlert.alertId(), streak);
+      return new AlertTransition("METRIC", null);
+    }
+
+    AnomalyAlert resolved =
+        activeAlert.toBuilder()
+            .status(AlertStatus.RESOLVED)
+            .resolvedAt(timestamp)
+            .lastSeenTimestamp(Math.max(activeAlert.lastSeenTimestamp(), timestamp))
+            .build();
+    activeAlertIdByKey.remove(targetKey);
+    healthyStreaks.remove(resolved.alertId());
+    saveAndTrimAlert(resolved);
+    return new AlertTransition("ALERT_RESOLVED", resolved);
+  }
+
+  private void saveAndTrimAlert(AnomalyAlert alert) {
+    alertsById.put(alert.alertId(), alert);
+    persistAlertToRedis(alert);
+    trimAlerts();
+  }
+
   private void ensureAlertsLoaded() {
     if (alertsLoaded.get()) {
       return;
     }
-    if (redisTemplate != null) {
-      try {
-        Map<Object, Object> entries = redisTemplate.opsForHash().entries(REDIS_ALERTS_HASH_KEY);
-        if (entries != null && !entries.isEmpty()) {
-          for (Object raw : entries.values()) {
-            if (raw instanceof String json) {
-              try {
-                AnomalyAlert alert = objectMapper.readValue(json, AnomalyAlert.class);
-                if (alert != null && alert.alertId() != null && !alert.alertId().isBlank()) {
-                  AnomalyAlert normalized = normalizeLoadedAlert(alert);
-                  alertsById.put(normalized.alertId(), normalized);
-                  if (normalized.status() != AlertStatus.RESOLVED) {
-                    activeAlertIdByKey.put(
-                        alertTargetKey(normalized.serviceId(), normalized.metricName()),
-                        normalized.alertId());
-                  }
-                }
-              } catch (JsonProcessingException ignored) {
-                // Skip malformed entries
-              }
-            }
-          }
+    if (redisTemplate == null) {
+      alertsLoaded.set(true);
+      return;
+    }
+
+    try {
+      Map<Object, Object> entries = redisTemplate.opsForHash().entries(REDIS_ALERTS_HASH_KEY);
+      if (entries != null) {
+        for (Object raw : entries.values()) {
+          deserializeAlert(raw)
+              .ifPresent(
+                  alert -> {
+                    alertsById.put(alert.alertId(), alert);
+                    if (alert.status() != AlertStatus.RESOLVED) {
+                      activeAlertIdByKey.put(
+                          alertTargetKey(alert.serviceId(), alert.metricName()), alert.alertId());
+                    }
+                  });
         }
-      } catch (Exception ex) {
-        logRedisFallbackOnce(ex);
       }
+    } catch (Exception ex) {
+      logRedisFallbackOnce(ex);
     }
     alertsLoaded.set(true);
+  }
+
+  private Optional<AnomalyAlert> deserializeAlert(Object raw) {
+    if (!(raw instanceof String json)) {
+      return Optional.empty();
+    }
+    try {
+      AnomalyAlert alert = objectMapper.readValue(json, AnomalyAlert.class);
+      if (alert == null || alert.alertId() == null || alert.alertId().isBlank()) {
+        return Optional.empty();
+      }
+      return Optional.of(normalizeLoadedAlert(alert));
+    } catch (JsonProcessingException ignored) {
+      return Optional.empty();
+    }
   }
 
   private void trimAlerts() {
