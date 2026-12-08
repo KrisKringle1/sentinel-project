@@ -318,6 +318,45 @@ class TelemetryStateServiceTest {
   }
 
   @Test
+  void shouldRetryHydratingAlertsAfterRedisReadFailure() throws Exception {
+    StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+    @SuppressWarnings("unchecked")
+    HashOperations<String, Object, Object> hashOps = mock(HashOperations.class);
+    when(redisTemplate.opsForHash()).thenReturn(hashOps);
+
+    AnomalyAlert existingOpenAlert =
+        AnomalyAlert.builder()
+            .alertId("persisted-alert-1")
+            .serviceId("auth-service")
+            .metricName("cpu_usage")
+            .value(92.0)
+            .peakValue(92.0)
+            .threshold(90.0)
+            .severity("WARNING")
+            .message("Existing alert")
+            .timestamp(1000L)
+            .lastSeenTimestamp(1000L)
+            .occurrences(1L)
+            .status(AlertStatus.OPEN)
+            .build();
+    when(hashOps.entries(TelemetryStateService.REDIS_ALERTS_HASH_KEY))
+        .thenThrow(new RedisConnectionFailureException("Redis down"))
+        .thenReturn(Map.of("persisted-alert-1", objectMapper.writeValueAsString(existingOpenAlert)));
+
+    TelemetryStateService redisBackedService =
+        new TelemetryStateService(properties, redisTemplate, objectMapper);
+
+    assertThat(redisBackedService.getAlerts(null, 10)).isEmpty();
+
+    TelemetryStreamEvent updatedEvent =
+        redisBackedService.recordMetric(buildMetric("auth-service", "cpu_usage", 96.0, 2000L));
+
+    assertThat(updatedEvent.eventType()).isEqualTo("ALERT_UPDATED");
+    assertThat(updatedEvent.alert().alertId()).isEqualTo("persisted-alert-1");
+    assertThat(updatedEvent.alert().occurrences()).isEqualTo(2L);
+  }
+
+  @Test
   void shouldDeduplicateActiveAlertsAndTrackPeakAndOccurrences() {
     TelemetryStreamEvent first =
         stateService.recordMetric(buildMetric("auth-service", "cpu_usage", 91.0, 1000L));

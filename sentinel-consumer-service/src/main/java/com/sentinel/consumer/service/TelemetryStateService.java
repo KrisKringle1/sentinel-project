@@ -365,10 +365,10 @@ public class TelemetryStateService {
                   });
         }
       }
+      alertsLoaded.set(true);
     } catch (Exception ex) {
       logRedisFallbackOnce(ex);
     }
-    alertsLoaded.set(true);
   }
 
   private void restoreAlert(AnomalyAlert alert) {
