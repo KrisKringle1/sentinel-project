@@ -275,6 +275,49 @@ class TelemetryStateServiceTest {
   }
 
   @Test
+  void shouldMigrateLegacyAlertListIntoHashAndPreserveActiveAlertIdentity() throws Exception {
+    StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+    @SuppressWarnings("unchecked")
+    HashOperations<String, Object, Object> hashOps = mock(HashOperations.class);
+    @SuppressWarnings("unchecked")
+    ListOperations<String, String> listOps = mock(ListOperations.class);
+    when(redisTemplate.opsForHash()).thenReturn(hashOps);
+    when(redisTemplate.opsForList()).thenReturn(listOps);
+    when(hashOps.entries(TelemetryStateService.REDIS_ALERTS_HASH_KEY)).thenReturn(Map.of());
+    when(hashOps.get(eq(TelemetryStateService.REDIS_SERVICES_HASH_KEY), anyString()))
+        .thenReturn(null);
+
+    AnomalyAlert legacyAlert =
+        AnomalyAlert.builder()
+            .alertId("legacy-alert-1")
+            .serviceId("auth-service")
+            .metricName("cpu_usage")
+            .value(92.0)
+            .peakValue(92.0)
+            .threshold(90.0)
+            .severity("WARNING")
+            .message("Service 'auth-service' reported cpu_usage=92.00 (threshold: 90.00)")
+            .timestamp(1000L)
+            .lastSeenTimestamp(1000L)
+            .occurrences(1L)
+            .status(AlertStatus.OPEN)
+            .build();
+    when(listOps.range(
+            TelemetryStateService.REDIS_LEGACY_ALERTS_LIST_KEY, 0, properties.getMaxAlerts() - 1L))
+        .thenReturn(List.of(objectMapper.writeValueAsString(legacyAlert)));
+
+    TelemetryStateService restartedService =
+        new TelemetryStateService(properties, redisTemplate, objectMapper);
+    TelemetryStreamEvent updatedEvent =
+        restartedService.recordMetric(buildMetric("auth-service", "cpu_usage", 96.0, 2000L));
+
+    assertThat(updatedEvent.eventType()).isEqualTo("ALERT_UPDATED");
+    assertThat(updatedEvent.alert().alertId()).isEqualTo("legacy-alert-1");
+    verify(hashOps)
+        .put(eq(TelemetryStateService.REDIS_ALERTS_HASH_KEY), eq("legacy-alert-1"), anyString());
+  }
+
+  @Test
   void shouldDeduplicateActiveAlertsAndTrackPeakAndOccurrences() {
     TelemetryStreamEvent first =
         stateService.recordMetric(buildMetric("auth-service", "cpu_usage", 91.0, 1000L));

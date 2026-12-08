@@ -39,6 +39,7 @@ public class TelemetryStateService {
 
   static final String REDIS_SERVICES_HASH_KEY = "sentinel:telemetry:services";
   static final String REDIS_ALERTS_HASH_KEY = "sentinel:telemetry:alerts:v2";
+  static final String REDIS_LEGACY_ALERTS_LIST_KEY = "sentinel:telemetry:alerts";
   static final String REDIS_DLQ_LIST_KEY = "sentinel:telemetry:dlq";
 
   private final SentinelConsumerProperties properties;
@@ -345,14 +346,22 @@ public class TelemetryStateService {
       Map<Object, Object> entries = redisTemplate.opsForHash().entries(REDIS_ALERTS_HASH_KEY);
       if (entries != null) {
         for (Object raw : entries.values()) {
+          deserializeAlert(raw).ifPresent(this::restoreAlert);
+        }
+      }
+
+      List<String> legacyEntries =
+          redisTemplate
+              .opsForList()
+              .range(REDIS_LEGACY_ALERTS_LIST_KEY, 0, Math.max(1, properties.getMaxAlerts()) - 1L);
+      if (legacyEntries != null) {
+        for (String raw : legacyEntries) {
           deserializeAlert(raw)
+              .filter(alert -> !alertsById.containsKey(alert.alertId()))
               .ifPresent(
                   alert -> {
-                    alertsById.put(alert.alertId(), alert);
-                    if (alert.status() != AlertStatus.RESOLVED) {
-                      activeAlertIdByKey.put(
-                          alertTargetKey(alert.serviceId(), alert.metricName()), alert.alertId());
-                    }
+                    restoreAlert(alert);
+                    persistAlertToRedis(alert);
                   });
         }
       }
@@ -360,6 +369,14 @@ public class TelemetryStateService {
       logRedisFallbackOnce(ex);
     }
     alertsLoaded.set(true);
+  }
+
+  private void restoreAlert(AnomalyAlert alert) {
+    alertsById.put(alert.alertId(), alert);
+    if (alert.status() != AlertStatus.RESOLVED) {
+      activeAlertIdByKey.put(
+          alertTargetKey(alert.serviceId(), alert.metricName()), alert.alertId());
+    }
   }
 
   private Optional<AnomalyAlert> deserializeAlert(Object raw) {
